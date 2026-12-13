@@ -57,10 +57,32 @@ cargo install --path crates/puyo2 --locked --root "$tmpdir" --bin pnsolve
 
 ## ベンチマーク
 
-`pnsolve` のベンチマークは、連鎖・全消し・同時消しを含む6問を
-`-expand-equivalent-hands` で解きます。ワーカー数は1に固定し、各問を1回ウォームアップしてから
-5回実行します。表示する値はプロセスの起動から終了までの時間の中央値（ミリ秒）です。
-毎回、`elapsedMs` を除く JSON 全体を `test/pnsolve` の正解データと照合し、解の順序も確認します。
+どちらのベンチマークも `pnsolve -expand-equivalent-hands` を使い、プロセスの起動から終了までをミリ秒で計測します。
+毎回、`elapsedMs` を除く JSON 全体を `test/pnsolve` の正解データと照合し、探索数と解の順序も確認します。
+
+### 8手の全問
+
+レベル1〜9の問題リストから `haipuyo` が16文字の問題（現在8問）を選び、ウォームアップなしで各3回実行します。
+ワーカー数は既定で利用可能な並列数です。比較時は `PUYO2_PNSOLVE_JOBS` で固定できます。
+
+```bash
+cargo bench --locked -p puyo2 --bench pnsolve -- --eight
+PUYO2_PNSOLVE_JOBS=1 cargo bench --locked -p puyo2 --bench pnsolve -- --eight --once
+```
+
+`runs_ms` は各回の実測値、`median_ms` は中央値、`max_ms` は最大値です。
+最後の集計の `at_least_60s=0` は全試行が60秒未満だったことを示します。`--once` を付けると各問1回だけ実行します。
+
+全373問の回帰テストは次のコマンドで実行できます（`zsh`、`jq`、`jd` が必要です）。
+
+```bash
+cargo build --release --locked -p puyo2 --bin pnsolve
+test/pnsolve/check -bin target/release/pnsolve level1 level2 level3 level4 level5 level6 level7 level8 level9
+```
+
+### 代表6問
+
+連鎖・全消し・同時消しを含む6問を1ワーカーで各1回ウォームアップしてから5回実行し、中央値を表示します。
 
 ```bash
 cargo bench --locked -p puyo2 --bench pnsolve
