@@ -35,10 +35,12 @@ impl SearchCondition {
             None
         };
 
-        let puyo_sets = self.puyo_sets.clone();
+        let mut result = SearchResult {
+            hands: Vec::with_capacity(self.puyo_sets.len()),
+            ..SearchResult::default()
+        };
         let mut runtime = SearchRuntime {
             disable_chigiri: self.disable_chigiri,
-            chigiriable_count: self.chigiriable_count,
             chigiris: self.chigiris,
             set_frames: self.set_frames,
             dedup_mode: self.dedup_mode,
@@ -48,13 +50,12 @@ impl SearchCondition {
             each_hand_callback: &mut self.each_hand_callback,
             visited_states: &mut self.visited_states,
         };
-        search_with_puyo_sets_v2(&mut runtime, &puyo_sets, &bit_field, Vec::new(), 0);
+        search_position_v2(&mut runtime, &self.puyo_sets, bit_field, &mut result, 0);
     }
 }
 
 struct SearchRuntime<'a> {
     disable_chigiri: bool,
-    chigiriable_count: usize,
     chigiris: usize,
     set_frames: usize,
     dedup_mode: DedupMode,
@@ -65,25 +66,11 @@ struct SearchRuntime<'a> {
     visited_states: &'a mut Option<HashMap<usize, HashSet<SearchStateKey>>>,
 }
 
-fn search_with_puyo_sets_v2(
-    runtime: &mut SearchRuntime<'_>,
-    puyo_sets: &[PuyoSet],
-    bit_field: &BitField,
-    hands: Vec<Hand>,
-    pos_offset: usize,
-) {
-    if puyo_sets.is_empty() {
-        return;
-    }
-
-    search_position_v2(runtime, puyo_sets, bit_field, hands, pos_offset);
-}
-
 fn search_position_v2(
     runtime: &mut SearchRuntime<'_>,
     puyo_sets: &[PuyoSet],
-    bit_field: &BitField,
-    hands: Vec<Hand>,
+    bit_field: BitField,
+    result: &mut SearchResult,
     pos_offset: usize,
 ) {
     let puyo_set = puyo_sets[0];
@@ -117,7 +104,7 @@ fn search_position_v2(
             continue;
         }
 
-        let mut before_simulate = *bit_field;
+        let mut before_simulate = bit_field;
         if !before_simulate.place_puyo_with_placement(&placement) {
             panic!("should be able to place. {placement:?}");
         }
@@ -127,12 +114,6 @@ fn search_position_v2(
                 continue;
             }
         }
-
-        let mut new_hands = hands.clone();
-        new_hands.push(Hand {
-            puyo_set,
-            position: pos,
-        });
 
         let mut rensa_result = simulate_for_node(
             runtime.simulate_policy,
@@ -163,81 +144,63 @@ fn search_position_v2(
             continue;
         }
 
-        let search_result = SearchResult {
-            rensa_result: Some(rensa_result),
-            before_simulate: Some(before_simulate),
-            depth: new_hands.len(),
+        // Callbacks only borrow the result. Keep one path for the whole traversal
+        // and restore it even if a callback prunes this branch.
+        result.hands.push(Hand {
+            puyo_set,
             position: pos,
-            position_num: index,
-            hands: new_hands.clone(),
-        };
-
-        if let Some(callback) = runtime.each_hand_callback.as_mut() {
-            if !callback(&search_result) {
-                continue;
-            }
-        }
-        if runtime.stop_on_chain
-            && search_result
-                .rensa_result
-                .as_ref()
-                .expect("search result must contain rensa_result")
-                .chains
-                > 0
-        {
-            continue;
-        }
-
-        if remaining == 0 {
-            if let Some(callback) = runtime.last_callback.as_mut() {
-                callback(&search_result);
-            }
-            continue;
-        }
-
-        let next_pos_offset =
-            if use_same_pair_order_dedup(runtime.dedup_mode, runtime.stop_on_chain)
-                && puyo_sets.len() > 1
-                && same_puyo_set(puyo_sets[0], puyo_sets[1])
-            {
-                index
-            } else {
-                0
-            };
-
-        let child_runtime = SearchRuntime {
-            disable_chigiri: runtime.disable_chigiri,
-            chigiriable_count: runtime.chigiriable_count,
-            chigiris: search_result
-                .rensa_result
-                .as_ref()
-                .expect("search result must contain rensa_result")
-                .chigiris,
-            set_frames: search_result
-                .rensa_result
-                .as_ref()
-                .expect("search result must contain rensa_result")
-                .set_frames,
-            dedup_mode: runtime.dedup_mode,
-            simulate_policy: runtime.simulate_policy,
-            stop_on_chain: runtime.stop_on_chain,
-            last_callback: runtime.last_callback,
-            each_hand_callback: runtime.each_hand_callback,
-            visited_states: runtime.visited_states,
-        };
-        let mut child_runtime = child_runtime;
-        search_with_puyo_sets_v2(
-            &mut child_runtime,
-            &puyo_sets[1..],
-            search_result
-                .rensa_result
-                .as_ref()
-                .and_then(|result| result.bit_field.as_ref())
-                .expect("simulate_for_node must set result bit_field"),
-            new_hands,
-            next_pos_offset,
-        );
+        });
+        result.depth = result.hands.len();
+        result.position = pos;
+        result.position_num = index;
+        result.before_simulate = Some(before_simulate);
+        result.rensa_result = Some(rensa_result);
+        visit_node(runtime, puyo_sets, result);
+        result.hands.pop();
     }
+}
+
+fn visit_node(runtime: &mut SearchRuntime<'_>, puyo_sets: &[PuyoSet], result: &mut SearchResult) {
+    if let Some(callback) = runtime.each_hand_callback.as_mut()
+        && !callback(result)
+    {
+        return;
+    }
+    let rensa = result.rensa_result.as_ref().expect("simulation result");
+    if runtime.stop_on_chain && rensa.chains > 0 {
+        return;
+    }
+    if puyo_sets.len() == 1 {
+        if let Some(callback) = runtime.last_callback.as_mut() {
+            callback(result);
+        }
+        return;
+    }
+
+    let next_pos_offset = if use_same_pair_order_dedup(runtime.dedup_mode, runtime.stop_on_chain)
+        && same_puyo_set(puyo_sets[0], puyo_sets[1])
+    {
+        result.position_num
+    } else {
+        0
+    };
+    let mut child_runtime = SearchRuntime {
+        chigiris: rensa.chigiris,
+        set_frames: rensa.set_frames,
+        last_callback: runtime.last_callback,
+        each_hand_callback: runtime.each_hand_callback,
+        visited_states: runtime.visited_states,
+        ..*runtime
+    };
+    search_position_v2(
+        &mut child_runtime,
+        &puyo_sets[1..],
+        rensa
+            .bit_field
+            .expect("simulate_for_node must set result bit_field"),
+        result,
+        next_pos_offset,
+    );
 }
 
 fn simulate_for_node(

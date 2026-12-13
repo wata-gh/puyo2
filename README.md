@@ -55,6 +55,31 @@ cargo install --path crates/puyo2 --locked --root "$tmpdir" --bin pnsolve
 "$tmpdir/bin/pnsolve" -param '800F08J08A0EB_8161__270' -pretty=false
 ```
 
+## ベンチマーク
+
+`pnsolve` のベンチマークは、連鎖・全消し・同時消しを含む6問を
+`-expand-equivalent-hands` で解きます。ワーカー数は1に固定し、各問を1回ウォームアップしてから
+5回実行します。表示する値はプロセスの起動から終了までの時間の中央値（ミリ秒）です。
+毎回、`elapsedMs` を除く JSON 全体を `test/pnsolve` の正解データと照合し、解の順序も確認します。
+
+```bash
+cargo bench --locked -p puyo2 --bench pnsolve
+```
+
+変更前のバイナリを保存しておくと、変更後と交互に実行して比較できます。
+
+```bash
+# 変更前
+cargo build --release --locked -p puyo2 --bin pnsolve
+mkdir -p bench-results
+cp target/release/pnsolve bench-results/pnsolve-before
+
+# 変更後
+PUYO2_BENCH_BASELINE="$PWD/bench-results/pnsolve-before" cargo bench --locked -p puyo2 --bench pnsolve
+```
+
+盤面操作や探索単体の測定には `cargo run --release --locked -p puyo2 --example search_bench` を使います。
+
 ## Example Commands
 
 ```bash

@@ -332,7 +332,21 @@ impl BitField {
 
     #[inline]
     pub fn bits(&self, color: Color) -> FieldBits {
-        match self.convert_color(color) {
+        self.encoded_bits(self.convert_color(color))
+    }
+
+    // Decode each stored color once, just as color(x, y) does. In particular,
+    // purple shares an encoding with one of the four basic colors.
+    pub(crate) fn piece_masks(&self) -> impl Iterator<Item = (Color, FieldBits)> {
+        BASIC_COLORS
+            .into_iter()
+            .chain([Color::Ojama])
+            .map(|encoded| (self.convert_color(encoded), self.encoded_bits(encoded)))
+    }
+
+    #[inline]
+    fn encoded_bits(&self, color: Color) -> FieldBits {
+        match color {
             Color::Empty => FieldBits::with_matrix([
                 !(self.m[0][0] | self.m[1][0] | self.m[2][0]),
                 !(self.m[0][1] | self.m[1][1] | self.m[2][1]),
@@ -796,22 +810,14 @@ impl BitField {
         self
     }
 
+    #[inline]
     pub fn create_heights(&self) -> [usize; 6] {
-        let empty = self.bits(Color::Empty);
-        let mut heights = [0usize; 6];
-        for (column, slot) in heights.iter_mut().enumerate() {
-            let mut empty_bits = empty.col_bits(column);
-            if column < 4 {
-                empty_bits >>= 16 * column;
-            } else {
-                empty_bits >>= 16 * (column - 4);
-            }
-            empty_bits |= 0xC000;
-            *slot = 16 - empty_bits.count_ones() as usize;
-        }
-        heights
+        let occupied = self.bits(Color::Empty).not();
+        // Each column occupies 16 bits. Count rows 0 through 13, even on fields with gaps.
+        std::array::from_fn(|x| (occupied.shifted_col_bits(x) & 0x3fff).count_ones() as usize)
     }
 
+    #[inline]
     pub fn search_placement_for_pos(
         &self,
         puyo_set: &PuyoSet,
