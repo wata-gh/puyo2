@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
-use crate::{BitField, Color, FieldBits};
+use crate::{BitField, Color, FieldBits, RensaResult};
 
 const IPS_NAZO_ENCODE_CHARS: &str =
     "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-?";
@@ -18,6 +18,30 @@ pub struct IPSNazoCondition {
     pub template: String,
     pub color: String,
     pub text: String,
+}
+
+impl IPSNazoCondition {
+    /// Test a condition using the result of simulating `before`.
+    pub fn matches_simulation(&self, before: &BitField, result: &RensaResult) -> bool {
+        let mut metrics = IPSNazoJudgeMetrics {
+            chain_count: result.chains,
+            ..Default::default()
+        };
+        match self.q0 {
+            30 | 31 => {}
+            2 | 32 | 33 => {
+                let Some(after) = result.bit_field.as_ref() else {
+                    return evaluate_ips_nazo_condition(before, self).0;
+                };
+                metrics.remaining = count_remaining_pieces(after);
+            }
+            // With no chains, all erase counts and match flags are already zero.
+            _ if result.chains == 0 => {}
+            // Other conditions can need per-step data such as erased garbage.
+            _ => return evaluate_ips_nazo_condition(before, self).0,
+        }
+        matches_condition(self, &metrics)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,7 +99,7 @@ pub fn evaluate_ips_nazo_condition(
     cond: &IPSNazoCondition,
 ) -> (bool, IPSNazoJudgeMetrics) {
     let mut metrics = IPSNazoJudgeMetrics::default();
-    let mut bit_field = before.clone();
+    let mut bit_field = *before;
 
     loop {
         let mut vanished = FieldBits::new();
@@ -154,7 +178,11 @@ pub fn evaluate_ips_nazo_condition(
     }
 
     metrics.remaining = count_remaining_pieces(&bit_field);
-    let matched = match cond.q0 {
+    (matches_condition(cond, &metrics), metrics)
+}
+
+fn matches_condition(cond: &IPSNazoCondition, metrics: &IPSNazoJudgeMetrics) -> bool {
+    match cond.q0 {
         2 => valid_ips_nazo_index(cond.q1) && metrics.remaining[cond.q1] == 0,
         10 => count_erased_colors(metrics.erased) == cond.q2,
         11 => count_erased_colors(metrics.erased) >= cond.q2,
@@ -175,8 +203,7 @@ pub fn evaluate_ips_nazo_condition(
         40..=45 => metrics.matched_in_simul,
         52 | 53 => metrics.matched_by_connect,
         _ => false,
-    };
-    (matched, metrics)
+    }
 }
 
 fn normalize_ips_nazo_query(input: &str) -> Result<String, IpsNazoError> {
@@ -500,32 +527,13 @@ fn ips_nazo_color_index_to_letter(idx: usize) -> Option<char> {
 
 fn count_remaining_pieces(bit_field: &BitField) -> [usize; 8] {
     let mut remaining = [0usize; 8];
-    for y in 1..=13 {
-        for x in 0..6 {
-            match bit_field.color(x, y) {
-                Color::Red => {
-                    remaining[1] += 1;
-                    remaining[7] += 1;
-                }
-                Color::Green => {
-                    remaining[2] += 1;
-                    remaining[7] += 1;
-                }
-                Color::Blue => {
-                    remaining[3] += 1;
-                    remaining[7] += 1;
-                }
-                Color::Yellow => {
-                    remaining[4] += 1;
-                    remaining[7] += 1;
-                }
-                Color::Purple => {
-                    remaining[5] += 1;
-                    remaining[7] += 1;
-                }
-                Color::Ojama => remaining[6] += 1,
-                _ => {}
-            }
+    for (color, mask) in bit_field.piece_masks() {
+        let count = mask.mask_field13().popcount();
+        if color == Color::Ojama {
+            remaining[6] += count;
+        } else if let Some(index) = color_to_ips_nazo_index(color) {
+            remaining[index] += count;
+            remaining[7] += count;
         }
     }
     remaining[0] = remaining[7] + remaining[6];

@@ -159,15 +159,14 @@ fn record_solution(
         .before_simulate
         .as_ref()
         .expect("search result must have before_simulate");
-    let (matched, _) = evaluate_ips_nazo_condition(before_simulate, condition);
-    if !matched {
-        return false;
-    }
-
     let result = sr
         .rensa_result
         .as_ref()
         .expect("search result must have rensa_result");
+    if !condition.matches_simulation(before_simulate, result) {
+        return false;
+    }
+
     let final_field = result.bit_field.as_ref().expect("bit field");
     records.push(SolutionRecord {
         root_order,

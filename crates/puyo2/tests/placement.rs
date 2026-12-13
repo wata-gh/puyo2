@@ -7,6 +7,19 @@ fn fill_column_height(field: &mut BitField, x: usize, height: usize) {
 }
 
 #[test]
+fn heights_count_occupied_cells_through_row_13_even_with_gaps() {
+    let mut field = BitField::new();
+    field.set_color(Color::Wall, 0, 0);
+    field.set_color(Color::Ojama, 1, 13);
+    field.set_color(Color::Red, 2, 14);
+    field.set_color(Color::Blue, 3, 15);
+    field.set_color(Color::Iron, 4, 2);
+    field.set_color(Color::Green, 4, 9);
+    fill_column_height(&mut field, 5, 13);
+    assert_eq!(field.create_heights(), [1, 1, 0, 0, 2, 13]);
+}
+
+#[test]
 fn search_placement_for_pos_matches_go() {
     let field = BitField::new();
     let placement = field

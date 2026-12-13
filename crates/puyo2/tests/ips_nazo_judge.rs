@@ -24,6 +24,44 @@ fn create_red4_field(with_ojama: bool) -> BitField {
 }
 
 #[test]
+fn matches_simulation_agrees_with_full_judge() {
+    for before in [
+        BitField::from_mattulwan("a78"),
+        BitField::from_mattulwan("a72bcefga"),
+        create_red4_field(true),
+        BitField::from_mattulwan("a54ea3eaebdece3bd2eb2dc3"),
+    ] {
+        let result = before.clone_for_simulation().simulate_detail();
+        for q0 in [
+            2, 10, 11, 12, 13, 30, 31, 32, 33, 40, 41, 42, 43, 44, 45, 52, 53,
+        ] {
+            for q1 in 0..=8 {
+                for q2 in [0, 1, 4, 5, 6] {
+                    let cond = new_condition(q0, q1, q2);
+                    assert_eq!(
+                        cond.matches_simulation(&before, &result),
+                        evaluate_ips_nazo_condition(&before, &cond).0,
+                        "{cond:?} on {before}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn remaining_counts_decode_purple_and_only_include_rows_1_to_13() {
+    let mut field = BitField::from_mattulwan("a72bcefga");
+    field.set_color(Color::Purple, 5, 13);
+    field.set_color(Color::Green, 2, 14);
+    field.set_color(Color::Ojama, 3, 0);
+    field.set_color(Color::Wall, 5, 1);
+    field.set_color(Color::Iron, 5, 2);
+    let (_, metrics) = evaluate_ips_nazo_condition(&field, &new_condition(2, 0, 0));
+    assert_eq!(metrics.remaining, [6, 1, 1, 1, 0, 2, 1, 5]);
+}
+
+#[test]
 fn evaluate_ips_nazo_condition_basic_matches_go() {
     let bit_field = create_red4_field(false);
     let (matched, metrics) = evaluate_ips_nazo_condition(&bit_field, &new_condition(30, 0, 1));
