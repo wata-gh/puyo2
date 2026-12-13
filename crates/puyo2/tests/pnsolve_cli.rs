@@ -557,3 +557,43 @@ fn pnsolve_expand_equivalent_hands_search_failed_stays_json() {
     assert_elapsed_ms_present(&out);
     assert!(out.solutions.is_empty());
 }
+
+#[test]
+fn chain_search_preserves_every_path_and_solution_in_order() {
+    for param in [
+        "1hgaaaaaaaaa_c1c1c1__u06", // Equivalent prefixes with solutions.
+        "~rrr_01e1e1__v01",         // Matches both before and after an earlier chain.
+        "~ppp_U1e1__w51",           // Purple with a targeted clear.
+        "~orrgg_01e1e101__x12",     // Intermediate matches and equivalent subtrees.
+        "~ggg_010101e1__w02",       // Matching subtrees must be reported again.
+        "~rr_01e1__200",            // All clear.
+        "~rrr_01e101__G04",         // Simultaneous erasure.
+        "~rrrr_01e1__u01",          // Unsettled initial field.
+        "0_c1c1__u00",              // A zero-chain target can match without firing.
+        "0_0101e1e1__u03",          // Impossible even with every piece.
+        // Eight pairs split across workers, with an early clear at the ceiling.
+        "S6SS6SS6SSeSSeSSeSSSSSSSSSSSSSSSSSSSSSS_01e1G1s10101G1e1__u01",
+    ] {
+        for expand in [false, true] {
+            let mut args = vec!["-param", param, "-pretty=false"];
+            if expand {
+                args.push("-expand-equivalent-hands");
+            }
+            let run = |args: &[&str], jobs| {
+                let output =
+                    run_bin_with_env("pnsolve", args, None, &[("PUYO2_PNSOLVE_JOBS", jobs)]);
+                let (stdout, stderr) = output_strings(&output);
+                assert!(output.status.success(), "{param} {stderr}");
+                let out = normalized_output(decode_output(&stdout));
+                assert_ne!(out.status, "search_failed");
+                out
+            };
+            let single = run(&args, "1");
+            let parallel = run(&args, "4");
+            args.extend(["-simulate", "detail_always"]);
+            let reference = run(&args, "1");
+            assert_eq!(single, reference, "{param} expand={expand}");
+            assert_eq!(parallel, reference, "{param} expand={expand}");
+        }
+    }
+}

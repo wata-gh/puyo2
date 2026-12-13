@@ -3,15 +3,10 @@ mod cli_common;
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
     process,
     rc::Rc,
     str::FromStr,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-        mpsc,
-    },
+    sync::atomic::{AtomicUsize, Ordering},
     thread,
     time::Instant,
 };
@@ -19,9 +14,9 @@ use std::{
 use serde::Serialize;
 
 use puyo2::{
-    BitField, DedupMode, Hand, IPSNazoCondition, PuyoSet, SearchCondition, SearchResult,
-    SimulatePolicy, evaluate_ips_nazo_condition, haipuyo_to_puyo_sets, parse_ips_nazo_url,
-    to_simple_hands,
+    BitField, DedupMode, Hand, IPSNazoCondition, PuyoSet, RensaResult, SearchCondition,
+    SearchResult, SimulatePolicy, evaluate_ips_nazo_condition, haipuyo_to_puyo_sets,
+    parse_ips_nazo_url, to_simple_hands,
 };
 
 use crate::cli_common::{
@@ -80,53 +75,46 @@ struct SearchOptions {
     expand_equivalent_hands: bool,
 }
 
-#[derive(Clone, Debug)]
-struct Job {
-    root_order: usize,
-    bit_field: BitField,
-    hands_prefix: Vec<Hand>,
-}
+impl SearchOptions {
+    fn enumerates_all_paths(&self) -> bool {
+        self.expand_equivalent_hands
+            || matches!(self.dedup_mode, DedupMode::Off | DedupMode::SamePairOrder)
+    }
 
-#[derive(Clone, Debug)]
-struct SolutionRecord {
-    root_order: usize,
-    local_order: usize,
-    solution: SolveSolutionJson,
-}
-
-#[derive(Clone, Debug, Default)]
-struct WorkerOutput {
-    searched: usize,
-    solutions: Vec<SolutionRecord>,
-}
-
-#[derive(Debug)]
-enum WorkItem {
-    Job(Job),
-    Shutdown,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SearchMode {
-    Normal,
-    Expansion,
+    fn search(&self, field: BitField, pairs: &[PuyoSet]) -> SearchCondition {
+        let mut search = SearchCondition::with_bit_field_and_puyo_sets(field, pairs.to_vec());
+        search.disable_chigiri = self.disable_chigiri;
+        search.dedup_mode = if self.expand_equivalent_hands {
+            DedupMode::Off
+        } else {
+            self.dedup_mode
+        };
+        search.simulate_policy = self.simulate_policy;
+        search.stop_on_chain = false;
+        search
+    }
 }
 
 fn new_solution(
-    hands: String,
-    chains: usize,
-    score: usize,
-    initial_field: String,
-    final_field: String,
-    clear: bool,
+    prefix: &str,
+    hands: &[Hand],
+    before: &BitField,
+    result: &RensaResult,
 ) -> SolveSolutionJson {
+    let after = result
+        .bit_field
+        .as_ref()
+        .expect("simulation must include the final field");
     SolveSolutionJson {
-        hands,
-        chains,
-        score,
-        clear,
-        initial_field,
-        final_field,
+        hands: format!(
+            "{prefix}{}",
+            to_simple_hands(hands).expect("hands must be serializable")
+        ),
+        chains: result.chains,
+        score: result.score,
+        clear: after.is_empty(),
+        initial_field: before.mattulwan_editor_param(),
+        final_field: after.mattulwan_editor_param(),
     }
 }
 
@@ -147,331 +135,141 @@ fn resolve_parallel_jobs() -> usize {
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |count| count.get()))
 }
 
-fn record_solution(
-    records: &mut Vec<SolutionRecord>,
-    root_order: usize,
-    local_order: usize,
+fn record_if_matched(
+    out: &mut SearchAccum,
     prefix: &str,
     sr: &SearchResult,
     condition: &IPSNazoCondition,
-) -> bool {
-    let before_simulate = sr
-        .before_simulate
-        .as_ref()
-        .expect("search result must have before_simulate");
-    let result = sr
-        .rensa_result
-        .as_ref()
-        .expect("search result must have rensa_result");
-    if !condition.matches_simulation(before_simulate, result) {
-        return false;
+) {
+    out.searched += 1;
+    let before = sr.before_simulate.as_ref().expect("before_simulate");
+    let result = sr.rensa_result.as_ref().expect("rensa_result");
+    if condition.matches_simulation(before, result) {
+        out.solutions
+            .push(new_solution(prefix, &sr.hands, before, result));
     }
-
-    let final_field = result.bit_field.as_ref().expect("bit field");
-    records.push(SolutionRecord {
-        root_order,
-        local_order,
-        solution: new_solution(
-            format!(
-                "{prefix}{}",
-                to_simple_hands(&sr.hands).expect("hands must be serializable")
-            ),
-            result.chains,
-            result.score,
-            before_simulate.mattulwan_editor_param(),
-            final_field.mattulwan_editor_param(),
-            final_field.is_empty(),
-        ),
-    });
-    true
-}
-
-fn search_job_terminal(
-    job: Job,
-    puyo_sets: Vec<PuyoSet>,
-    condition: IPSNazoCondition,
-    options: SearchOptions,
-) -> Result<WorkerOutput, String> {
-    let prefix = to_simple_hands(&job.hands_prefix).expect("hands must be serializable");
-    let output = Rc::new(RefCell::new(WorkerOutput::default()));
-    let mut local_order = 0usize;
-    let mut condition_search =
-        SearchCondition::with_bit_field_and_puyo_sets(job.bit_field, puyo_sets);
-    condition_search.disable_chigiri = options.disable_chigiri;
-    condition_search.dedup_mode = options.dedup_mode;
-    condition_search.simulate_policy = options.simulate_policy;
-    condition_search.stop_on_chain = false;
-    let output_callback = Rc::clone(&output);
-    condition_search.last_callback = Some(Box::new(move |sr: &SearchResult| {
-        let mut output = output_callback.borrow_mut();
-        output.searched += 1;
-        record_solution(
-            &mut output.solutions,
-            job.root_order,
-            local_order,
-            &prefix,
-            sr,
-            &condition,
-        );
-        local_order += 1;
-    }));
-    catch_unwind_silent(move || condition_search.search_with_puyo_sets_v2())?;
-    Ok(output.borrow().clone())
-}
-
-fn search_job_expansion(
-    job: Job,
-    puyo_sets: Vec<PuyoSet>,
-    condition: IPSNazoCondition,
-    options: SearchOptions,
-) -> Result<WorkerOutput, String> {
-    let prefix = to_simple_hands(&job.hands_prefix).expect("hands must be serializable");
-    let output = Rc::new(RefCell::new(WorkerOutput::default()));
-    let mut local_order = usize::from(!job.hands_prefix.is_empty());
-    let mut condition_search =
-        SearchCondition::with_bit_field_and_puyo_sets(job.bit_field, puyo_sets);
-    condition_search.disable_chigiri = options.disable_chigiri;
-    condition_search.dedup_mode = DedupMode::Off;
-    condition_search.simulate_policy = options.simulate_policy;
-    condition_search.stop_on_chain = false;
-
-    let output_each = Rc::clone(&output);
-    let condition_each = condition.clone();
-    let prefix_each = prefix.clone();
-    condition_search.each_hand_callback = Some(Box::new(move |sr: &SearchResult| {
-        let mut output = output_each.borrow_mut();
-        output.searched += 1;
-        if record_solution(
-            &mut output.solutions,
-            job.root_order,
-            local_order,
-            &prefix_each,
-            sr,
-            &condition_each,
-        ) {
-            local_order += 1;
-        }
-        true
-    }));
-    catch_unwind_silent(move || condition_search.search_with_puyo_sets_v2())?;
-    Ok(output.borrow().clone())
 }
 
 fn search_job(
-    job: Job,
-    puyo_sets: Vec<PuyoSet>,
-    condition: IPSNazoCondition,
-    options: SearchOptions,
-    mode: SearchMode,
-) -> Result<WorkerOutput, String> {
-    match mode {
-        SearchMode::Normal => search_job_terminal(job, puyo_sets, condition, options),
-        SearchMode::Expansion => search_job_expansion(job, puyo_sets, condition, options),
+    field: BitField,
+    prefix: &[Hand],
+    pairs: &[PuyoSet],
+    condition: &IPSNazoCondition,
+    options: &SearchOptions,
+) -> SearchAccum {
+    let prefix = to_simple_hands(prefix).expect("hands must be serializable");
+    let mut solutions = Vec::new();
+    if !options.disable_chigiri
+        && options.simulate_policy != SimulatePolicy::DetailAlways
+        && options.enumerates_all_paths()
+        && let Some(searched) = condition.try_search_chains(
+            field,
+            pairs,
+            options.expand_equivalent_hands,
+            |hands, before, result| solutions.push(new_solution(&prefix, hands, before, result)),
+        )
+    {
+        return SearchAccum {
+            searched,
+            solutions,
+        };
     }
+
+    let mut search = options.search(field, pairs);
+    let output = Rc::new(RefCell::new(SearchAccum::default()));
+    let handle = Rc::clone(&output);
+    let condition = condition.clone();
+    let record = move |sr: &SearchResult| {
+        record_if_matched(&mut handle.borrow_mut(), &prefix, sr, &condition);
+    };
+    if options.expand_equivalent_hands {
+        search.each_hand_callback = Some(Box::new(move |sr| {
+            record(sr);
+            true
+        }));
+    } else {
+        search.last_callback = Some(Box::new(record));
+    }
+    search.search_with_puyo_sets_v2();
+    output.take()
 }
 
 fn run_search(
     initial: BitField,
-    puyo_sets: Vec<PuyoSet>,
-    condition: IPSNazoCondition,
-    options: SearchOptions,
+    pairs: &[PuyoSet],
+    condition: &IPSNazoCondition,
+    options: &SearchOptions,
     jobs: usize,
-) -> Result<SearchAccum, String> {
-    let mode = if options.expand_equivalent_hands {
-        SearchMode::Expansion
-    } else {
-        SearchMode::Normal
-    };
-
-    if puyo_sets.len() == 1 || jobs <= 1 {
-        let output = search_job(
-            Job {
-                root_order: 0,
-                bit_field: initial,
-                hands_prefix: Vec::new(),
-            },
-            puyo_sets,
-            condition,
-            options,
-            mode,
-        )?;
-        let mut records = output.solutions;
-        records.sort_by_key(|record| (record.root_order, record.local_order));
-        return Ok(SearchAccum {
-            searched: output.searched,
-            solutions: records.into_iter().map(|record| record.solution).collect(),
-        });
+) -> SearchAccum {
+    if pairs.len() == 1 || jobs <= 1 {
+        return search_job(initial, &[], pairs, condition, options);
     }
 
+    // A first move can leave much more work than another. Split large searches
+    // again, except when state deduplication needs a single set per first move.
+    let split = if pairs.len() >= 7 && options.enumerates_all_paths() {
+        2
+    } else {
+        1
+    };
+    let (prefix, remaining) = pairs.split_at(split);
+    let mut search = options.search(initial, prefix);
+    let roots = Rc::new(RefCell::new(Vec::new()));
+    let handle = Rc::clone(&roots);
+    let expand = options.expand_equivalent_hands;
+    search.each_hand_callback = Some(Box::new(move |sr| {
+        if expand || sr.depth == split {
+            handle.borrow_mut().push(sr.clone());
+        }
+        true
+    }));
+    search.search_with_puyo_sets_v2();
+    let roots = roots.take();
+
+    // At most 22 + 22² prefixes. Workers only claim an index. Keep each
+    // subtree together so merging in traversal order also preserves early hits.
+    let next = AtomicUsize::new(0);
+    let mut subtrees = vec![SearchAccum::default(); roots.len()];
     thread::scope(|scope| {
-        let (sender, receiver) = mpsc::channel::<WorkItem>();
-        let receiver = Arc::new(Mutex::new(receiver));
-        let searched = Arc::new(AtomicUsize::new(0));
-        let mut handles = Vec::with_capacity(jobs);
-        let remaining = puyo_sets[1..].to_vec();
-
-        for _ in 0..jobs {
-            let receiver = Arc::clone(&receiver);
-            let condition = condition.clone();
-            let options = options.clone();
-            let searched = Arc::clone(&searched);
-            let remaining = remaining.clone();
-            handles.push(scope.spawn(move || -> Result<WorkerOutput, String> {
-                let mut worker_output = WorkerOutput::default();
+        let mut handles = Vec::new();
+        for _ in 0..jobs.min(roots.len()) {
+            handles.push(scope.spawn(|| {
+                let mut completed = Vec::new();
                 loop {
-                    let item = {
-                        let guard = receiver
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        guard.recv()
-                    };
-                    match item {
-                        Ok(WorkItem::Job(job)) => {
-                            let output = search_job(
-                                job,
-                                remaining.clone(),
-                                condition.clone(),
-                                options.clone(),
-                                mode,
-                            )?;
-                            searched.fetch_add(output.searched, Ordering::Relaxed);
-                            worker_output.searched += output.searched;
-                            worker_output.solutions.extend(output.solutions);
-                        }
-                        Ok(WorkItem::Shutdown) | Err(_) => break,
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(root) = roots.get(index) else { break };
+                    if root.depth == split {
+                        let field = root
+                            .rensa_result
+                            .as_ref()
+                            .and_then(|r| r.bit_field)
+                            .expect("root search must have a final field");
+                        let output = search_job(field, &root.hands, remaining, condition, options);
+                        completed.push((index, output));
                     }
                 }
-                Ok(worker_output)
+                completed
             }));
         }
-
-        let first = vec![puyo_sets[0]];
-        let root_records = Rc::new(RefCell::new(Vec::<SolutionRecord>::new()));
-        let root_search_count = Rc::new(RefCell::new(0usize));
-        let root_order = Rc::new(RefCell::new(0usize));
-        let root_order_map = Rc::new(RefCell::new(HashMap::<String, usize>::new()));
-        let sender_for_root = sender.clone();
-        let mut root_condition = SearchCondition::with_bit_field_and_puyo_sets(initial, first);
-        root_condition.disable_chigiri = options.disable_chigiri;
-        root_condition.dedup_mode = match mode {
-            SearchMode::Normal => options.dedup_mode,
-            SearchMode::Expansion => DedupMode::Off,
-        };
-        root_condition.simulate_policy = options.simulate_policy;
-        root_condition.stop_on_chain = false;
-
-        if mode == SearchMode::Expansion {
-            let root_records = Rc::clone(&root_records);
-            let root_search_count = Rc::clone(&root_search_count);
-            let root_order_each = Rc::clone(&root_order);
-            let root_order_map = Rc::clone(&root_order_map);
-            let condition_each = condition.clone();
-            root_condition.each_hand_callback = Some(Box::new(move |sr: &SearchResult| {
-                *root_search_count.borrow_mut() += 1;
-                let hands_key = to_simple_hands(&sr.hands).expect("hands must be serializable");
-                let current_root_order = {
-                    let mut root_order_map = root_order_map.borrow_mut();
-                    if let Some(&current_root_order) = root_order_map.get(&hands_key) {
-                        current_root_order
-                    } else {
-                        let mut order = root_order_each.borrow_mut();
-                        let current_root_order = *order;
-                        *order += 1;
-                        root_order_map.insert(hands_key, current_root_order);
-                        current_root_order
-                    }
-                };
-                let _ = record_solution(
-                    &mut root_records.borrow_mut(),
-                    current_root_order,
-                    0,
-                    "",
-                    sr,
-                    &condition_each,
-                );
-                true
-            }));
-        }
-
-        let root_order_last = Rc::clone(&root_order);
-        let root_order_map_last = Rc::clone(&root_order_map);
-        root_condition.last_callback = Some(Box::new(move |sr: &SearchResult| {
-            let current_root_order = if mode == SearchMode::Expansion {
-                let hands_key = to_simple_hands(&sr.hands).expect("hands must be serializable");
-                *root_order_map_last
-                    .borrow()
-                    .get(&hands_key)
-                    .expect("root order must be registered before queueing")
-            } else {
-                let mut order = root_order_last.borrow_mut();
-                let current_root_order = *order;
-                *order += 1;
-                current_root_order
-            };
-            let final_field = sr
-                .rensa_result
-                .as_ref()
-                .and_then(|result| result.bit_field.as_ref())
-                .cloned()
-                .expect("root search result must have final bit field");
-            sender_for_root
-                .send(WorkItem::Job(Job {
-                    root_order: current_root_order,
-                    bit_field: final_field,
-                    hands_prefix: sr.hands.clone(),
-                }))
-                .expect("worker queue must be available");
-        }));
-        let root_result = catch_unwind_silent(move || root_condition.search_with_puyo_sets_v2());
-
-        for _ in 0..jobs {
-            let _ = sender.send(WorkItem::Shutdown);
-        }
-        drop(sender);
-
-        let mut worker_outputs = Vec::with_capacity(jobs);
-        let mut worker_error = None;
         for handle in handles {
-            match handle.join() {
-                Ok(Ok(output)) => worker_outputs.push(output),
-                Ok(Err(err)) => {
-                    if worker_error.is_none() {
-                        worker_error = Some(err);
-                    }
-                }
-                Err(_) => {
-                    if worker_error.is_none() {
-                        worker_error = Some("panic during search".to_string());
-                    }
-                }
+            let completed = handle
+                .join()
+                .unwrap_or_else(|err| std::panic::resume_unwind(err));
+            for (index, output) in completed {
+                subtrees[index] = output;
             }
         }
+    });
 
-        if let Err(err) = root_result {
-            return Err(err);
+    let mut out = SearchAccum::default();
+    for (root, subtree) in roots.iter().zip(subtrees) {
+        if expand {
+            record_if_matched(&mut out, "", root, condition);
         }
-        if let Some(err) = worker_error {
-            return Err(err);
-        }
-
-        let root_searched = if mode == SearchMode::Expansion {
-            *root_search_count.borrow()
-        } else {
-            0
-        };
-        let mut records = root_records.take();
-        records.extend(
-            worker_outputs
-                .into_iter()
-                .flat_map(|output| output.solutions)
-                .collect::<Vec<_>>(),
-        );
-        records.sort_by_key(|record| (record.root_order, record.local_order));
-        Ok(SearchAccum {
-            searched: root_searched + searched.load(Ordering::Relaxed),
-            solutions: records.into_iter().map(|record| record.solution).collect(),
-        })
-    })
+        out.searched += subtree.searched;
+        out.solutions.extend(subtree.solutions);
+    }
+    out
 }
 
 fn main() {
@@ -627,31 +425,24 @@ fn main() {
         if matched {
             let mut simulation = initial.clone_for_simulation();
             let result = simulation.simulate_detail();
-            let final_field = result.bit_field.as_ref().unwrap().mattulwan_editor_param();
-            let clear = result.bit_field.as_ref().unwrap().is_empty();
-            out.solutions.push(new_solution(
-                String::new(),
-                result.chains,
-                result.score,
-                initial.mattulwan_editor_param(),
-                final_field,
-                clear,
-            ));
+            out.solutions.push(new_solution("", &[], &initial, &result));
             out.matched = 1;
         }
     } else {
-        let search_result = run_search(
-            initial.clone(),
-            puyo_sets,
-            decoded.condition.clone(),
-            SearchOptions {
-                disable_chigiri,
-                dedup_mode: parsed_dedup_mode,
-                simulate_policy: parsed_simulate_policy,
-                expand_equivalent_hands,
-            },
-            jobs,
-        );
+        let search_result = catch_unwind_silent(|| {
+            run_search(
+                initial,
+                &puyo_sets,
+                &decoded.condition,
+                &SearchOptions {
+                    disable_chigiri,
+                    dedup_mode: parsed_dedup_mode,
+                    simulate_policy: parsed_simulate_policy,
+                    expand_equivalent_hands,
+                },
+                jobs,
+            )
+        });
 
         match search_result {
             Err(err) => {

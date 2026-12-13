@@ -5,6 +5,8 @@ use url::Url;
 
 use crate::{BitField, Color, FieldBits, RensaResult};
 
+mod search;
+
 const IPS_NAZO_ENCODE_CHARS: &str =
     "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-?";
 const IPS_NAZO_DATA_MODE_CHARS: &str =
@@ -23,20 +25,24 @@ pub struct IPSNazoCondition {
 impl IPSNazoCondition {
     /// Test a condition using the result of simulating `before`.
     pub fn matches_simulation(&self, before: &BitField, result: &RensaResult) -> bool {
+        self.matches_outcome(before, result.chains, result.bit_field.as_ref())
+    }
+
+    fn matches_outcome(&self, before: &BitField, chains: usize, after: Option<&BitField>) -> bool {
         let mut metrics = IPSNazoJudgeMetrics {
-            chain_count: result.chains,
+            chain_count: chains,
             ..Default::default()
         };
         match self.q0 {
             30 | 31 => {}
             2 | 32 | 33 => {
-                let Some(after) = result.bit_field.as_ref() else {
+                let Some(after) = after else {
                     return evaluate_ips_nazo_condition(before, self).0;
                 };
                 metrics.remaining = count_remaining_pieces(after);
             }
             // With no chains, all erase counts and match flags are already zero.
-            _ if result.chains == 0 => {}
+            _ if chains == 0 => {}
             // Other conditions can need per-step data such as erased garbage.
             _ => return evaluate_ips_nazo_condition(before, self).0,
         }

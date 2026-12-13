@@ -568,6 +568,29 @@ impl BitField {
         true
     }
 
+    // Placing a registered color must leave the encoding fixed, and every
+    // colored cell (plane 2) must participate in the simulation.
+    pub(crate) fn has_fixed_palette(&self) -> bool {
+        let registered = self
+            .colors()
+            .iter()
+            .fold(FieldBits::new(), |mask, &color| mask.or(self.bits(color)));
+        self.table == Self::build_table_from_registered(self.colors()) && registered.m == self.m[2]
+    }
+
+    // Both colors are already registered and the landing cells are known to be empty.
+    #[inline]
+    pub(crate) fn add_pair(&mut self, pair: PuyoSet, axis: u128, child: u128) {
+        let a = self.convert_color(pair.axis) as u8;
+        let b = self.convert_color(pair.child) as u8;
+        for (i, plane) in self.m.iter_mut().enumerate() {
+            let cells = (if a & (1 << i) != 0 { axis } else { 0 })
+                | (if b & (1 << i) != 0 { child } else { 0 });
+            plane[0] |= cells as u64;
+            plane[1] |= (cells >> 64) as u64;
+        }
+    }
+
     fn can_set_color(&self, x: isize, y: isize) -> bool {
         if !(0..=5).contains(&x) || !(0..=14).contains(&y) {
             return false;
