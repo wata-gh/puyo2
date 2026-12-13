@@ -167,7 +167,7 @@ JSON フィールド:
 - `condition`: `q0/q1/q2/text`
 - `status`: `ok` / `no_solution` / `search_failed`
 - `error`: `status=search_failed` のときのエラー内容
-- `searched`: 探索した手順数
+- `searched`: 探索対象の手順数。通常は最終手、`-expand-equivalent-hands` では途中手も含みます。同じ盤面からの探索結果を再利用した場合も、各手順を個別に数えます。
 - `elapsedMs`: 探索本体にかかった時間（ミリ秒）
 - `matched`: 条件一致した解数
 - `solutions[]`: 各解（`hands/chains/score/clear/initialField/finalField`）
