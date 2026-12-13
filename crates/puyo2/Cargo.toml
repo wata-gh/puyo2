@@ -27,3 +27,7 @@ serde_repr = "0.1.21"
 signal-hook = "0.4.6"
 thiserror = "2.0.21"
 url = "2.5.9"
+
+[[bench]]
+name = "pnsolve"
+harness = false
