@@ -1,6 +1,6 @@
 [package]
 name = "puyo2"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 rust-version = "1.94"
 description = "Puyo Puyo Tsu analysis library and CLI suite in Rust"
@@ -27,6 +27,7 @@ serde_repr = "0.1.21"
 signal-hook = "0.4.6"
 thiserror = "2.0.21"
 url = "2.5.9"
+wide = "1.8.0"
 
 [[bench]]
 name = "pnsolve"

@@ -564,10 +564,22 @@ fn chain_search_preserves_every_path_and_solution_in_order() {
         "1hgaaaaaaaaa_c1c1c1__u06", // Equivalent prefixes with solutions.
         "~rrr_01e1e1__v01",         // Matches both before and after an earlier chain.
         "~ppp_U1e1__w51",           // Purple with a targeted clear.
+        "~ppp_k1w1__250",           // Every axis is the target color.
+        "~ppp_U1e1__250",           // Matches without a chain on the last move.
+        "~rrgg_01e1__u02",          // Exactly four pieces per link.
+        "~rrgg_c1c1__u02",          // Same exact bound with shared colors.
+        "~rrrbbb_c1E1__u02",        // Red falls into a second link after blue clears.
+        "~rrrbbb_o1E1__x12",        // Both pairs can contribute blue to the first link.
         "~orrgg_01e1e101__x12",     // Intermediate matches and equivalent subtrees.
         "~ggg_010101e1__w02",       // Matching subtrees must be reported again.
         "~rr_01e1__200",            // All clear.
+        "~r0000r_0101__200",        // Just enough pieces to bridge a gap.
+        "~r0000r.r0000r_0101__200", // Two groups need no bridge.
         "~rrr_01e101__G04",         // Simultaneous erasure.
+        "~orrggo_c1c1__E02",        // Two colors at once.
+        "~orrggo_c1c1__I02",        // Two groups at once.
+        "~orrggo_c1c1__G0a",        // Ten including two garbage pieces.
+        "~rrr_01__Q05",             // Five connected pieces.
         "~rrrr_01e1__u01",          // Unsettled initial field.
         "0_c1c1__u00",              // A zero-chain target can match without firing.
         "0_0101e1e1__u03",          // Impossible even with every piece.

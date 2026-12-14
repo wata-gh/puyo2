@@ -40,7 +40,83 @@ fn measure_ms(binary: &Path, param: &str, expected: &Value, jobs: usize) -> f64 
     elapsed.as_secs_f64() * 1000.0
 }
 
-fn bench_eight(root: &Path, current: &Path) {
+#[derive(Default)]
+struct Benchmark {
+    baseline: Option<PathBuf>,
+    current_ms: f64,
+    baseline_ms: f64,
+}
+
+fn median(samples: &mut [f64]) -> f64 {
+    samples.sort_unstable_by(f64::total_cmp);
+    samples[samples.len() / 2]
+}
+
+impl Benchmark {
+    fn run(
+        &mut self,
+        param: &str,
+        expected: &Value,
+        jobs: usize,
+        runs: usize,
+        warmup: usize,
+    ) -> Vec<f64> {
+        let current = Path::new(env!("CARGO_BIN_EXE_pnsolve"));
+        let mut samples = Vec::with_capacity(runs);
+        let mut before = Vec::with_capacity(runs);
+        let mut binaries = vec![(current, &mut samples)];
+        if let Some(binary) = self.baseline.as_deref() {
+            binaries.push((binary, &mut before));
+        }
+        for round in 0..warmup + runs {
+            for (binary, times) in &mut binaries {
+                let ms = measure_ms(binary, param, expected, jobs);
+                if round >= warmup {
+                    times.push(ms);
+                }
+            }
+            binaries.reverse();
+        }
+        print!(
+            "{param} searched={} matched={}",
+            expected["searched"], expected["matched"]
+        );
+        if warmup == 0 {
+            print!(" runs_ms={samples:.3?}");
+        }
+        let ms = median(&mut samples);
+        self.current_ms += ms;
+        if warmup == 0 {
+            print!(" median_ms={ms:.3} max_ms={:.3}", samples[runs - 1]);
+        } else {
+            print!(" current_ms={ms:.3}");
+        }
+        if !before.is_empty() {
+            if warmup == 0 {
+                print!(" baseline_runs_ms={before:.3?}");
+            }
+            let base = median(&mut before);
+            self.baseline_ms += base;
+            print!(" baseline_ms={base:.3} speedup={:.2}x", base / ms);
+        }
+        println!();
+        samples
+    }
+
+    fn summary(&self) {
+        print!("current_total_ms={:.3}", self.current_ms);
+        if self.baseline.is_some() {
+            print!(
+                " baseline_total_ms={:.3} speedup={:.2}x",
+                self.baseline_ms,
+                self.baseline_ms / self.current_ms
+            );
+        }
+        println!();
+    }
+}
+
+fn bench_fixtures(root: &Path, bench: &mut Benchmark, eight_only: bool) {
     let jobs = env::var("PUYO2_PNSOLVE_JOBS")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -51,7 +127,12 @@ fn bench_eight(root: &Path, current: &Path) {
     } else {
         3
     };
-    println!("pnsolve: eight hands, workers={jobs} runs_per_case={runs} warmup=0");
+    let suite = if eight_only {
+        "eight hands"
+    } else {
+        "all fixtures"
+    };
+    println!("pnsolve: {suite}, workers={jobs} runs_per_case={runs} warmup=0");
     let mut cases = 0;
     let mut slow = 0;
     let mut worst = 0.0_f64;
@@ -64,32 +145,18 @@ fn bench_eight(root: &Path, current: &Path) {
         {
             let path = dir.join("results").join(format!("{param}.json"));
             let expected = normalized(&fs::read(path).unwrap());
-            if expected["haipuyo"].as_str().unwrap().len() != 16 {
+            if eight_only && expected["haipuyo"].as_str().unwrap().len() != 16 {
                 continue;
             }
             cases += 1;
-            let mut samples = Vec::new();
-            for _ in 0..runs {
-                let ms = measure_ms(current, param, &expected, jobs);
+            print!("level{level}/{} ", index + 1);
+            for ms in bench.run(param, &expected, jobs, runs, 0) {
                 slow += usize::from(ms >= 60_000.0);
                 worst = worst.max(ms);
-                samples.push(ms);
             }
-            print!(
-                "level{level}/{} {param} searched={} matched={} runs_ms={samples:.3?}",
-                index + 1,
-                expected["searched"],
-                expected["matched"]
-            );
-            samples.sort_unstable_by(f64::total_cmp);
-            println!(
-                " median_ms={:.3} max_ms={:.3}",
-                samples[runs / 2],
-                samples[runs - 1]
-            );
         }
     }
-    assert!(cases > 0, "no eight-hand fixtures");
+    assert!(cases > 0, "no fixtures for {suite}");
     println!(
         "cases={cases} runs={} max_ms={worst:.3} at_least_60s={slow}",
         cases * runs
@@ -98,39 +165,23 @@ fn bench_eight(root: &Path, current: &Path) {
 
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/pnsolve");
-    let current = Path::new(env!("CARGO_BIN_EXE_pnsolve"));
-    if env::args().any(|arg| arg == "--eight") {
-        return bench_eight(&root, current);
+    let mut bench = Benchmark {
+        baseline: env::var_os("PUYO2_BENCH_BASELINE").map(PathBuf::from),
+        ..Benchmark::default()
+    };
+    let eight_only = env::args().any(|arg| arg == "--eight");
+    if eight_only || env::args().any(|arg| arg == "--all") {
+        bench_fixtures(&root, &mut bench, eight_only);
+    } else {
+        println!("pnsolve: 1 worker, median of {SAMPLES} runs after 1 warm-up");
+        for &(level, param) in CASES {
+            let path = root
+                .join(level)
+                .join("results")
+                .join(format!("{param}.json"));
+            let expected = normalized(&fs::read(path).unwrap());
+            bench.run(param, &expected, 1, SAMPLES, 1);
+        }
     }
-    let baseline = env::var_os("PUYO2_BENCH_BASELINE").map(PathBuf::from);
-    println!("pnsolve: 1 worker, median of {SAMPLES} runs after 1 warm-up");
-    for &(level, param) in CASES {
-        let path = root
-            .join(level)
-            .join("results")
-            .join(format!("{param}.json"));
-        let expected = normalized(&fs::read(path).unwrap());
-        let mut runs = vec![("current", current, Vec::new())];
-        if let Some(binary) = baseline.as_deref() {
-            runs.push(("baseline", binary, Vec::new()));
-        }
-        for round in 0..=SAMPLES {
-            for (_, binary, samples) in &mut runs {
-                let elapsed = measure_ms(binary, param, &expected, 1);
-                if round > 0 {
-                    samples.push(elapsed);
-                }
-            }
-            runs.reverse();
-        }
-        print!(
-            "{param} searched={} matched={}",
-            expected["searched"], expected["matched"]
-        );
-        for (label, _, mut samples) in runs {
-            samples.sort_unstable_by(f64::total_cmp);
-            print!(" {label}_ms={:.3}", samples[SAMPLES / 2]);
-        }
-        println!();
-    }
+    bench.summary();
 }

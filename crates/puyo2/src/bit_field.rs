@@ -415,6 +415,23 @@ impl BitField {
         }
     }
 
+    // Each lane is a column. Remove its lowest hole, then shift all
+    // remaining holes with the pieces. Subtraction wraps within each
+    // lane, so a column with no holes gets an all-ones "below" mask.
+    #[inline]
+    pub(crate) fn drop_search_mask(&mut self, mask: FieldBits) {
+        use wide::{bytemuck::cast, u16x8};
+        let mut erased: u16x8 = cast(mask.m);
+        while erased != u16x8::ZERO {
+            let below = (erased - u16x8::splat(1)) & !erased;
+            let drop = |v: u16x8| (v & below) | ((v >> 1u32) & !below);
+            for plane in &mut self.m {
+                *plane = cast(drop(cast(*plane)));
+            }
+            erased = drop(erased);
+        }
+    }
+
     pub fn equals(&self, other: &Self) -> bool {
         self.m == other.m
     }
@@ -581,14 +598,16 @@ impl BitField {
     // Both colors are already registered and the landing cells are known to be empty.
     #[inline]
     pub(crate) fn add_pair(&mut self, pair: PuyoSet, axis: u128, child: u128) {
-        let a = self.convert_color(pair.axis) as u8;
-        let b = self.convert_color(pair.child) as u8;
-        for (i, plane) in self.m.iter_mut().enumerate() {
+        let a = self.table[pair.axis.idx()] as u8;
+        let b = self.table[pair.child.idx()] as u8;
+        for i in 0..2 {
             let cells = (if a & (1 << i) != 0 { axis } else { 0 })
                 | (if b & (1 << i) != 0 { child } else { 0 });
-            plane[0] |= cells as u64;
-            plane[1] |= (cells >> 64) as u64;
+            self.m[i][0] |= cells as u64;
+            self.m[i][1] |= (cells >> 64) as u64;
         }
+        self.m[2][0] |= (axis | child) as u64;
+        self.m[2][1] |= ((axis | child) >> 64) as u64;
     }
 
     fn can_set_color(&self, x: isize, y: isize) -> bool {

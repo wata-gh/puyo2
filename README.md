@@ -57,17 +57,19 @@ cargo install --path crates/puyo2 --locked --root "$tmpdir" --bin pnsolve
 
 ## ベンチマーク
 
-どちらのベンチマークも `pnsolve -expand-equivalent-hands` を使い、プロセスの起動から終了までをミリ秒で計測します。
+ベンチマークでは `pnsolve -expand-equivalent-hands` を使い、プロセスの起動から終了までをミリ秒で計測します。
 毎回、`elapsedMs` を除く JSON 全体を `test/pnsolve` の正解データと照合し、探索数と解の順序も確認します。
 
-### 8手の全問
+### 8手の全問と全373問
 
 レベル1〜9の問題リストから `haipuyo` が16文字の問題（現在8問）を選び、ウォームアップなしで各3回実行します。
+`--eight` の代わりに `--all` を指定すると、同じ条件で全373問を計測できます。
 ワーカー数は既定で利用可能な並列数です。比較時は `PUYO2_PNSOLVE_JOBS` で固定できます。
 
 ```bash
 cargo bench --locked -p puyo2 --bench pnsolve -- --eight
 PUYO2_PNSOLVE_JOBS=1 cargo bench --locked -p puyo2 --bench pnsolve -- --eight --once
+PUYO2_PNSOLVE_JOBS=4 cargo bench --locked -p puyo2 --bench pnsolve -- --all
 ```
 
 `runs_ms` は各回の実測値、`median_ms` は中央値、`max_ms` は最大値です。
@@ -88,7 +90,11 @@ test/pnsolve/check -bin target/release/pnsolve level1 level2 level3 level4 level
 cargo bench --locked -p puyo2 --bench pnsolve
 ```
 
-変更前のバイナリを保存しておくと、変更後と交互に実行して比較できます。
+### 変更前との比較
+
+変更前のバイナリを保存しておくと、各ベンチマークで新旧の実行順を毎回入れ替えて比較できます。
+各問の `speedup` は変更前の中央値を変更後の中央値で割った値です。
+最終行は各問の中央値の合計（`baseline_total_ms`、`current_total_ms`）と、その比を表示します。
 
 ```bash
 # 変更前
@@ -98,6 +104,7 @@ cp target/release/pnsolve bench-results/pnsolve-before
 
 # 変更後
 PUYO2_BENCH_BASELINE="$PWD/bench-results/pnsolve-before" cargo bench --locked -p puyo2 --bench pnsolve
+PUYO2_BENCH_BASELINE="$PWD/bench-results/pnsolve-before" PUYO2_PNSOLVE_JOBS=4 cargo bench --locked -p puyo2 --bench pnsolve -- --eight
 ```
 
 盤面操作や探索単体の測定には `cargo run --release --locked -p puyo2 --example search_bench` を使います。
